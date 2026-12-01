@@ -365,6 +365,80 @@ public class AbortOlderBuildsStepTest {
         assertEquals(Result.SUCCESS, child1.getResult());
     }
 
+    // --- Configurable keys ---
+
+    @Test
+    public void customKeysAllEqualAbortsOlderBuild() throws Exception {
+        FreeStyleBuild parentBuild = parentWith("parent-keys-eq", Map.of("MR_IID", "7", "MR_SOURCE", "feat/a"));
+        WorkflowJob child = childWith("child-keys-eq", "abortOlderBuilds(['MR_IID', 'MR_SOURCE'])");
+
+        WorkflowRun run1 = child.scheduleBuild2(0,
+                new CauseAction(new Cause.UpstreamCause(parentBuild))).waitForStart();
+        SemaphoreStep.waitForStart("wait/1", run1);
+        WorkflowRun run2 = child.scheduleBuild2(0,
+                new CauseAction(new Cause.UpstreamCause(parentBuild))).waitForStart();
+        SemaphoreStep.waitForStart("wait/2", run2);
+        SemaphoreStep.success("wait/2", null);
+
+        j.waitForCompletion(run2);
+        assertEquals(Result.SUCCESS, run2.getResult());
+        j.waitForCompletion(run1);
+        assertEquals(Result.ABORTED, run1.getResult());
+        assertLog(run2.getLog(), "Aborting build #1");
+    }
+
+    @Test
+    public void customKeysOneDifferentNoAbort() throws Exception {
+        FreeStyleBuild parent1 = parentWith("parent-keys-d1", Map.of("MR_IID", "7", "MR_SOURCE", "feat/a"));
+        FreeStyleBuild parent2 = parentWith("parent-keys-d2", Map.of("MR_IID", "7", "MR_SOURCE", "feat/b"));
+        WorkflowJob child = childWith("child-keys-diff", "abortOlderBuilds(['MR_IID', 'MR_SOURCE'])");
+
+        WorkflowRun run1 = child.scheduleBuild2(0,
+                new CauseAction(new Cause.UpstreamCause(parent1))).waitForStart();
+        SemaphoreStep.waitForStart("wait/1", run1);
+        WorkflowRun run2 = child.scheduleBuild2(0,
+                new CauseAction(new Cause.UpstreamCause(parent2))).waitForStart();
+        SemaphoreStep.waitForStart("wait/2", run2);
+        SemaphoreStep.success("wait/2", null);
+
+        j.waitForCompletion(run2);
+        assertLog(run2.getLog(), "No older builds to abort.");
+        SemaphoreStep.success("wait/1", null);
+        j.waitForCompletion(run1);
+        assertEquals(Result.SUCCESS, run1.getResult());
+    }
+
+    @Test
+    public void customKeysIgnoreLegacyVariables() throws Exception {
+        FreeStyleBuild parent = parentWith("parent-keys-legacy", Map.of("gitlabMergeRequestIid", "5"));
+        WorkflowJob child = childWith("child-keys-legacy", "abortOlderBuilds(['MR_IID'])");
+        SemaphoreStep.success("wait/1", null);
+
+        WorkflowRun run = j.assertBuildStatusSuccess(
+                child.scheduleBuild2(0, new CauseAction(new Cause.UpstreamCause(parent))));
+        assertLog(run.getLog(), "Key 'MR_IID' is empty. No-op.");
+    }
+
+    private FreeStyleBuild parentWith(String name, Map<String, String> env) throws Exception {
+        FreeStyleProject parent = j.createFreeStyleProject(name);
+        FreeStyleBuild build = j.buildAndAssertSuccess(parent);
+        build.addAction(new InjectEnvVarsAction(env));
+        build.save();
+        return build;
+    }
+
+    private WorkflowJob childWith(String name, String abortCall) throws Exception {
+        WorkflowJob child = j.createProject(WorkflowJob.class, name);
+        child.setDefinition(new CpsFlowDefinition(
+                "node {\n" +
+                "  setParentEnv()\n" +
+                "  semaphore 'wait'\n" +
+                "  " + abortCall + "\n" +
+                "  echo 'done'\n" +
+                "}", true));
+        return child;
+    }
+
     private void assertLog(String log, String expected) {
         assertTrue("Expected log to contain: " + expected + "\nActual log:\n" + log,
                 log.contains(expected));

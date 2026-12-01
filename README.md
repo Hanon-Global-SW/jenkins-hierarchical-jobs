@@ -37,6 +37,16 @@ abortOlderBuilds()
 - 이전 빌드의 MR/브랜치 정보는 upstream parent 환경변수에서 읽음
 - `rawBuild`, `getCauses()` 등 sandbox 제한 API를 플러그인 내부에서 처리
 
+매칭에 사용할 환경변수 이름을 리스트로 지정할 수 있습니다.
+
+```groovy
+abortOlderBuilds(['MR_IID', 'MR_SOURCE'])
+```
+
+- 리스트의 **모든 변수 값이 현재 빌드와 같은** 이전 빌드만 중단
+- 현재 빌드에서 값이 비어 있는 변수가 있으면 no-op
+- 인자를 생략하면 기존 `gitlabMergeRequestIid` / `gitlabSourceBranch` / `gitlabTargetBranch` 동작 유지
+
 ### `recursiveCreateAndTrigger`
 
 리포지토리 경로에 따라 Jenkins Job을 자동 생성(폴더 포함)하고 트리거합니다.
