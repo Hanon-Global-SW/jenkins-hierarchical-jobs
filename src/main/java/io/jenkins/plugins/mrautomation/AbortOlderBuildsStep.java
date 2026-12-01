@@ -8,7 +8,10 @@ import hudson.model.Job;
 import hudson.model.Result;
 import hudson.model.Run;
 import hudson.model.TaskListener;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
+import edu.umd.cs.findbugs.annotations.CheckForNull;
 import org.jenkinsci.plugins.workflow.steps.Step;
 import org.jenkinsci.plugins.workflow.steps.StepContext;
 import org.jenkinsci.plugins.workflow.steps.StepDescriptor;
@@ -18,20 +21,106 @@ import org.kohsuke.stapler.DataBoundConstructor;
 
 public class AbortOlderBuildsStep extends Step {
 
+    private final List<String> keys;
+
+    /**
+     * @param keys names of environment variables used as match keys. An older build is aborted only when all of
+     *     them have the same values as in the current build. When null or empty, the legacy gitlab* variables
+     *     are used.
+     */
     @DataBoundConstructor
-    public AbortOlderBuildsStep() {}
+    public AbortOlderBuildsStep(@CheckForNull List<String> keys) {
+        this.keys = keys == null ? List.of() : List.copyOf(keys);
+    }
+
+    public List<String> getKeys() {
+        return keys;
+    }
 
     @Override
     public StepExecution start(StepContext context) throws Exception {
-        return new Execution(context);
+        return new Execution(context, keys);
     }
 
     private static class Execution extends SynchronousNonBlockingStepExecution<Void> {
 
         private static final long serialVersionUID = 1L;
 
-        Execution(StepContext context) {
+        private final List<String> keys;
+
+        Execution(StepContext context, List<String> keys) {
             super(context);
+            this.keys = keys;
+        }
+
+        private static List<String> values(EnvVars env, List<String> keys) {
+            List<String> values = new ArrayList<>();
+            for (String key : keys) {
+                values.add(env.get(key, ""));
+            }
+            return values;
+        }
+
+        private static boolean allEmpty(List<String> values) {
+            return values.stream().allMatch(String::isEmpty);
+        }
+
+        private Void runWithKeys(Run<?, ?> run, TaskListener listener, EnvVars currentEnv) throws Exception {
+            List<String> mine = values(currentEnv, keys);
+            int myBuildNumber = run.getNumber();
+            listener.getLogger().println("[abortOlderBuilds] Current build #" + myBuildNumber + ": " + keys
+                    + "=" + mine);
+
+            for (int i = 0; i < keys.size(); i++) {
+                if (mine.get(i).isEmpty()) {
+                    listener.getLogger().println("[abortOlderBuilds] Key '" + keys.get(i) + "' is empty. No-op.");
+                    return null;
+                }
+            }
+
+            int abortedCount = 0;
+            for (Run<?, ?> b : run.getParent().getBuilds()) {
+                if (!b.isBuilding() || b.getNumber() >= myBuildNumber) {
+                    continue;
+                }
+
+                List<String> theirs = new ArrayList<>();
+                for (Cause cause : b.getCauses()) {
+                    if (cause instanceof Cause.UpstreamCause) {
+                        Run<?, ?> parentRun = ((Cause.UpstreamCause) cause).getUpstreamRun();
+                        if (parentRun == null) {
+                            listener.getLogger().println("[abortOlderBuilds] Build #" + b.getNumber()
+                                    + ": upstream parent deleted. Skipping.");
+                            theirs = null;
+                            break;
+                        }
+                        theirs = values(parentRun.getEnvironment(TaskListener.NULL), keys);
+                    }
+                }
+                if (theirs == null) {
+                    continue;
+                }
+                if (theirs.isEmpty() || allEmpty(theirs)) {
+                    theirs = values(b.getEnvironment(TaskListener.NULL), keys);
+                }
+
+                if (mine.equals(theirs)) {
+                    listener.getLogger().println("[abortOlderBuilds] Aborting build #" + b.getNumber()
+                            + " (same " + keys + ": " + mine + ")");
+                    Executor executor = b.getExecutor();
+                    if (executor != null) {
+                        executor.interrupt(Result.ABORTED);
+                    }
+                    abortedCount++;
+                }
+            }
+
+            if (abortedCount > 0) {
+                listener.getLogger().println("[abortOlderBuilds] Aborted " + abortedCount + " older build(s).");
+            } else {
+                listener.getLogger().println("[abortOlderBuilds] No older builds to abort.");
+            }
+            return null;
         }
 
         @Override
@@ -39,6 +128,10 @@ public class AbortOlderBuildsStep extends Step {
             Run<?, ?> run = getContext().get(Run.class);
             TaskListener listener = getContext().get(TaskListener.class);
             EnvVars currentEnv = getContext().get(EnvVars.class);
+
+            if (!keys.isEmpty()) {
+                return runWithKeys(run, listener, currentEnv);
+            }
 
             String myMrIid = currentEnv.get("gitlabMergeRequestIid", "");
             String mySourceBranch = currentEnv.get("gitlabSourceBranch", "");
